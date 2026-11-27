@@ -12,6 +12,7 @@ from .dwell_estimator.service import learn, estimate_all, duration_evidence
 from .queue_pressure.service import train_pressure, flag_queue
 from .berth_assignment.service import requests, book, committed_blocks
 from .turnaround_review.service import finalize, check_records, outcome_groups
+from .turnaround_review.settlement import build_settlement
 
 SAMPLE = Path(__file__).resolve().parents[2] / "sample_data"
 
@@ -44,6 +45,22 @@ def run(capacity: int | None=None) -> dict:
     audit,bills=finalize(assignments,windows,fleet,controls)
     downtime=try_exceptions(applications,assignments,load("quay_incidents.json"),controls["reefer_fee"])
     transfer=audit_actual(assignments,load("signed_outturn_logs.json"),controls["horizon"]+120)
+    handover_cutoff=controls["horizon"]+120
+    handover=build_settlement(
+        shift_id="本班",
+        closed_at=handover_cutoff,
+        plans=assignments,
+        receipts=load("signed_outturn_logs.json"),
+        reefers={ship.call:ship.perishable for ship in fleet},
+        hourly_fee_cents=controls["reefer_fee"],
+    )
+    settlement_records=[
+        {"交班结算单":"汇总","settled_cents":handover.settled_cents,
+         "surcharge_cents":handover.surcharge_cents,"refund_cents":handover.refund_cents,
+         "net_cents":handover.net_cents,"pending":handover.pending_count,
+         "closed_at":handover.closed_at,"digest":handover.digest},
+        *(item.as_record() for item in handover.items),
+    ]
     linked={ship.call:ship for ship in fleet}
     groups=outcome_groups(assignments)
     rows=[]
@@ -79,6 +96,6 @@ def run(capacity: int | None=None) -> dict:
             {"title":"靠泊调配","summary":f"本截面配额 {cap}，泊位已登记 {len(committed_blocks(assignments))} 个",
              "records":[asdict(row) for row in assignments]+downtime},
             {"title":"滞港复核","summary":"安全窗与泊位占用检查通过" if audit.cleared else "发现靠泊安全冲突",
-             "records":check_records(audit,bills)+transfer},
+             "records":check_records(audit,bills)+transfer+settlement_records},
         ],
     }
